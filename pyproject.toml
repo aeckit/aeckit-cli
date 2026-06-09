@@ -9,7 +9,7 @@ description = "The CLI for aeckit — an open-source operating system for AEC wo
 readme = "README.md"
 license = {text = "MIT"}
 authors = [
-    { name = "Nguyen Ngo", email = "nguyen@aeclib.com" }
+    { name = "Nguyen Ngo", email = "mnguyenngo@gmail.com" }
 ]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
@@ -23,8 +23,10 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "pydantic>=2.0",
-    "aeclib>=0.1.0"
+]
+[project.optional-dependencies]
+test = [
+    "pytest>=7.0"
 ]
 requires-python = ">=3.9"
 

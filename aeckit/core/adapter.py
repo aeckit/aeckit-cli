@@ -3,7 +3,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Union, Optional
 from .io import JSONHandler
-from .models import Building
 
 class Project:
     """
@@ -16,17 +15,17 @@ class Project:
         self.project_id = project_id
         self.base_path = Path(base_path)
         self.handler = JSONHandler(base_path=self.base_path)
-        self.building: Optional[Building] = None
+        self.data: Optional[dict] = None
         self.dry_run = dry_run
 
     def __enter__(self):
         """Loads the project when entering the 'with' block."""
-        self.building = self.handler.load_building(self.company_id, self.project_id)
+        self.data = self.handler.load_data(self.company_id, self.project_id)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Automatically saves the project when exiting (if no error and NOT in dry-run)."""
-        if exc_type is None and self.building and not self.dry_run:
+        if exc_type is None and self.data and not self.dry_run:
             self.save()
 
     def snapshot(self):
@@ -45,10 +44,10 @@ class Project:
         print(f"Snapshot created: history/project_{timestamp}.json")
 
     def save(self):
-        """Manually trigger a save of the current building state."""
-        if self.building:
+        """Manually trigger a save of the current project data state."""
+        if self.data:
             if self.dry_run:
                 print(f"DRY RUN: Skipping save for {self.project_id}")
                 return
-            self.handler.save_building(self.building, self.company_id, self.project_id)
+            self.handler.save_data(self.data, self.company_id, self.project_id)
             print(f"Successfully saved {self.project_id} for {self.company_id}")

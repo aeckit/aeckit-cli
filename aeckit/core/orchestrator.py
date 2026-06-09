@@ -44,7 +44,7 @@ class Orchestrator:
             if snapshot and not dry_run:
                 p.snapshot()
 
-            building_data = p.building.model_dump()
+            project_data = p.data
 
             for script_name in script_names:
                 print(f"--- Executing: {script_name} ---")
@@ -54,49 +54,40 @@ class Orchestrator:
                 from .scanner import ScriptScanner
                 required_keys = ScriptScanner.get_required_inputs(script_path)
                 
-                # Robustly get available keys from top-level and metadata (handling None)
-                available_keys = set(building_data.keys())
-                metadata = building_data.get("metadata")
-                if metadata:
-                    available_keys |= set(metadata.keys())
+                # Get available keys from top-level project data
+                available_keys = set(project_data.keys())
                 missing = required_keys - available_keys
 
                 if missing:
                     print(f"MISSING DATA for {script_name}: {list(missing)}")
-                    print(f"Update your project.json metadata to include these fields.")
+                    print(f"Update your project.json to include these fields.")
                     return # Stop the workflow
 
                 # 2. Load and Execute
                 logic_func = self._load_script_logic(script_name)
-                result = logic_func(building_data)
+                result = logic_func(project_data)
                 
                 # 3. Handle Result (Generation of reports AND SSoT updates)
                 if result and isinstance(result, dict):
                     # A. Permanent SSoT Update (if explicitly requested)
-                    if "building_updates" in result:
-                        updates = result["building_updates"]
+                    updates = result.get("project_updates") or result.get("building_updates") or result.get("updates")
+                    if updates:
                         # Merging logic (top-level keys)
                         for key, value in updates.items():
-                            if key == "metadata" and p.building.metadata:
-                                p.building.metadata.update(value)
-                            else:
-                                setattr(p.building, key, value)
+                            p.data[key] = value
                         
-                        # Refresh building_data for subsequent scripts
-                        building_data = p.building.model_dump()
+                        # Refresh project_data for subsequent scripts
+                        project_data = p.data
 
                     # B. Report Generation (standard analytical output)
                     analysis_name = result.get("analysis_type", script_name.split('.')[0])
                     report = Report(company_id, project_id, analysis_name, base_path=self.base_path)
                     
                     for key, value in result.items():
-                        if key not in ["analysis_type", "building_updates"]:
+                        if key not in ["analysis_type", "project_updates", "building_updates", "updates"]:
                             report.add_result(key, value)
                     
                     report.save()
 
             if dry_run:
                 print("DRY RUN: Project state not saved.")
-                # We prevent the context manager from saving by setting it to None or just ignoring
-                # But our current Project context manager always saves.
-                # Let's adjust Project class to support dry_run.

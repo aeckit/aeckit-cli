@@ -123,8 +123,8 @@ def main():
                 sys.exit(1)
             from .core.adapter import Project
             with Project(company_id=company, project_id=project, base_path=args.base_path, dry_run=True) as p:
-                if p.building:
-                    print(json.dumps(p.building.model_dump(), indent=2))
+                if p.data:
+                    print(json.dumps(p.data, indent=2))
                 else:
                     print("No project data found.")
         elif args.action == "create":
