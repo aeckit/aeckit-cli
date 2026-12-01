@@ -2,7 +2,20 @@ import argparse
 import sys
 import json
 from pathlib import Path
+from typing import List, Optional
 from .core.orchestrator import Orchestrator
+from .runtime import (
+    PROVENANCE_SOURCES,
+    SKILL_TARGETS,
+    ModuleEngine,
+    StateStore,
+    discover_modules,
+    format_next_payload,
+    format_trace_payload,
+    get_module,
+    run_wizard,
+    sync_skills,
+)
 
 def load_config():
     config_path = Path(".aeckit")
@@ -20,7 +33,132 @@ def save_config(config):
         json.dump(config, f, indent=2)
     print(f"Saved configuration to {config_path.absolute()}")
 
-def main():
+def _emit_error(message: str, as_json: bool = False) -> None:
+    if as_json:
+        print(json.dumps({"error": message}, indent=2))
+    else:
+        print(f"Error: {message}")
+    sys.exit(1)
+
+
+def _extra_module_dirs(company: Optional[str], project: Optional[str], base_path: str) -> List[Path]:
+    extra: List[Path] = []
+    if company and project:
+        project_modules = Path(base_path) / company / project / "modules"
+        if project_modules.exists():
+            extra.append(project_modules)
+    return extra
+
+
+def _handle_module_command(args: argparse.Namespace, config: dict) -> None:
+    company = args.company or config.get("company")
+    project = args.project or config.get("project")
+    extra_dirs = _extra_module_dirs(company, project, args.base_path)
+    as_json = bool(args.json)
+
+    if args.target == "list" and args.action is None:
+        discovered = discover_modules(modules_dir=args.modules_dir, extra_dirs=extra_dirs)
+        items = [entry.to_metadata_dict() for _, entry in sorted(discovered.items())]
+        if as_json:
+            print(json.dumps({"modules": items}, indent=2))
+            return
+        if not items:
+            print("No skill modules found.")
+            return
+        print("Skill Modules:")
+        for item in items:
+            std = f" ({item['standard']})" if item["standard"] else ""
+            print(f"  - {item['name']} v{item['version']}{std} [{item['source']}]")
+        return
+
+    if not args.action:
+        _emit_error(
+            f"Missing action for module '{args.target}'. Expected one of: init, next, set, trace, wizard, skill.",
+            as_json=as_json,
+        )
+
+    try:
+        discovered_entry = get_module(args.target, modules_dir=args.modules_dir, extra_dirs=extra_dirs)
+    except (KeyError, ValueError, TypeError) as exc:
+        _emit_error(str(exc), as_json=as_json)
+
+    mod = discovered_entry.module
+
+    if args.action == "skill":
+        skill_text = mod.read_skill_text()
+        if skill_text is None:
+            _emit_error(f"Module '{mod.name}' does not provide a SKILL.md file.", as_json=as_json)
+        if as_json:
+            print(json.dumps({"module": mod.name, "skill_path": str(mod.skill_path), "content": skill_text}, indent=2))
+        else:
+            print(skill_text)
+        return
+
+    store = StateStore(
+        company_id=company,
+        project_id=project,
+        base_path=args.base_path,
+        state_file=args.state,
+    )
+    try:
+        _ = store.target_path
+    except ValueError as exc:
+        _emit_error(str(exc), as_json=as_json)
+
+    engine = ModuleEngine(mod, store)
+
+    try:
+        if args.action == "init":
+            payload = engine.init()
+            print(json.dumps(payload, indent=2) if as_json else format_next_payload(payload))
+        elif args.action == "next":
+            payload = engine.next()
+            print(json.dumps(payload, indent=2) if as_json else format_next_payload(payload))
+        elif args.action == "set":
+            if not args.patch:
+                _emit_error("Must provide --patch '<json>' for 'set' action.", as_json=as_json)
+            try:
+                patch_data = json.loads(args.patch)
+            except json.JSONDecodeError as exc:
+                _emit_error(f"Invalid JSON in --patch: {exc}", as_json=as_json)
+            payload = engine.set(patch_data, source=args.source, ref=args.ref, notes=args.notes)
+            print(json.dumps(payload, indent=2) if as_json else format_next_payload(payload))
+        elif args.action == "trace":
+            payload = engine.trace()
+            print(json.dumps(payload, indent=2) if as_json else format_trace_payload(payload))
+        elif args.action == "wizard":
+            run_wizard(engine)
+    except ValueError as exc:
+        _emit_error(str(exc), as_json=as_json)
+
+
+def _handle_skills_command(args: argparse.Namespace, config: dict) -> None:
+    company = args.company or config.get("company")
+    project = args.project or config.get("project")
+    extra_dirs = _extra_module_dirs(company, project, args.base_path)
+    as_json = bool(args.json)
+
+    if args.action == "sync":
+        if not args.target:
+            _emit_error("Must provide --target for 'skills sync'.", as_json=as_json)
+        discovered = discover_modules(modules_dir=args.modules_dir, extra_dirs=extra_dirs)
+        try:
+            installed = sync_skills(discovered, target=args.target, dest_root=args.dest)
+        except ValueError as exc:
+            _emit_error(str(exc), as_json=as_json)
+
+        if as_json:
+            print(json.dumps({"target": args.target, "installed": installed}, indent=2))
+        else:
+            if not installed:
+                print("No module SKILL.md files found to sync.")
+            else:
+                print(f"Synced {len(installed)} skill(s) for '{args.target}':")
+                for item in installed:
+                    print(f"  - {item['module']} -> {item['installed_path']}")
+
+
+def main(argv: Optional[List[str]] = None):
     parser = argparse.ArgumentParser(
         prog="aeckit",
         description="aeckit CLI: The Operating System for AEC",
@@ -67,7 +205,47 @@ def main():
     workflow_parser.add_argument("--workflow", help="Workflow name (required for show)")
     workflow_parser.add_argument("--base-path", default="companies", help="Base path for data")
 
-    args = parser.parse_args()
+    # "module" subcommand
+    module_parser = subparsers.add_parser("module", help="Discover and run skill modules")
+    module_parser.add_argument("target", help="'list' or the skill module name")
+    module_parser.add_argument(
+        "action",
+        nargs="?",
+        choices=["init", "next", "set", "trace", "wizard", "skill"],
+        help="Module action to perform",
+    )
+    module_parser.add_argument("--company", help="Company ID (overrides config)")
+    module_parser.add_argument("--project", help="Project ID (overrides config)")
+    module_parser.add_argument("--base-path", default="companies", help="Base path for data")
+    module_parser.add_argument("--modules-dir", default="modules", help="Path to local skill modules directory")
+    module_parser.add_argument("--state", help="Optional standalone state JSON file path")
+    module_parser.add_argument("--patch", help="JSON patch string for 'set' action")
+    module_parser.add_argument(
+        "--source",
+        default="user_input",
+        choices=list(PROVENANCE_SOURCES),
+        help="Provenance source tag for 'set' action",
+    )
+    module_parser.add_argument("--ref", default="", help="Optional reference note for 'set' action")
+    module_parser.add_argument("--notes", default="", help="Optional notes for 'set' action")
+    module_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    # "skills" subcommand
+    skills_parser = subparsers.add_parser("skills", help="Manage agent SKILL.md files from skill modules")
+    skills_parser.add_argument("action", choices=["sync"], help="Action to perform")
+    skills_parser.add_argument(
+        "--target",
+        choices=sorted(SKILL_TARGETS.keys()),
+        help="Target agent directory (claude, gemini, cursor)",
+    )
+    skills_parser.add_argument("--dest", help="Destination workspace root (defaults to current directory)")
+    skills_parser.add_argument("--company", help="Company ID (overrides config)")
+    skills_parser.add_argument("--project", help="Project ID (overrides config)")
+    skills_parser.add_argument("--base-path", default="companies", help="Base path for data")
+    skills_parser.add_argument("--modules-dir", default="modules", help="Path to local skill modules directory")
+    skills_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    args = parser.parse_args(argv)
 
     config = load_config()
 
@@ -198,6 +376,12 @@ def main():
             dry_run=args.dry_run,
             snapshot=args.snapshot
         )
+
+    elif args.command == "module":
+        _handle_module_command(args, config)
+
+    elif args.command == "skills":
+        _handle_skills_command(args, config)
 
 if __name__ == "__main__":
     main()

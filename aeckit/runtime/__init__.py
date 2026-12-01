@@ -11,11 +11,14 @@ from .models import (
     StepSpec,
     TraceEntry,
 )
+from .skills import SKILL_TARGETS, sync_skills
 from .storage import StateStore
+from .wizard import format_next_payload, format_trace_payload, run_wizard
 
 __all__ = [
     "ENTRY_POINT_GROUP",
     "PROVENANCE_SOURCES",
+    "SKILL_TARGETS",
     "UNSET",
     "ComputeResult",
     "DiscoveredModule",
@@ -28,5 +31,9 @@ __all__ = [
     "StepSpec",
     "TraceEntry",
     "discover_modules",
+    "format_next_payload",
+    "format_trace_payload",
     "get_module",
+    "run_wizard",
+    "sync_skills",
 ]
