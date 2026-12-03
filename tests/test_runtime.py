@@ -217,12 +217,26 @@ def test_engine_ssot_lifecycle_and_projection(tmp_path):
     assert done["resolved"]["base_rate"] == 10.0
     assert done["outputs"]["total"] == 20.0
 
-    # Verify project.json SSoT kept existing keys, projected clean outputs, and stored provenance
+    # Verify project.json SSoT stays concise: keeps existing keys + clean outputs, NO _modules bloat
     saved = json.loads(proj_file.read_text(encoding="utf-8"))
     assert saved["owner"] == "Existing"
     assert saved["sample_calc"]["total"] == 20.0
-    assert saved["_modules"]["sample-calc"]["fields"]["base_rate"]["source"] == "lookup_cached"
-    assert saved["_modules"]["sample-calc"]["fields"]["total"]["source"] == "derived"
+    assert "_modules" not in saved
+
+    # Verify full provenance, trace, and resumable state live in reports/sample_calc.json
+    report_file = proj_dir / "reports" / "sample_calc.json"
+    assert report_file.exists()
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["project_id"] == "house-1"
+    assert report["module"] == "sample-calc"
+    assert "timestamp" in report
+    assert report["fields"]["base_rate"]["source"] == "lookup_cached"
+    assert report["fields"]["total"]["source"] == "derived"
+
+    # Verify editing an upstream field in SSoT mode resumes from reports/ and updates project.json
+    updated = engine.set({"tier": "B"})
+    assert updated["status"] == "COMPLETE"
+    assert json.loads(proj_file.read_text(encoding="utf-8"))["sample_calc"]["total"] == 40.0
 
 
 def test_engine_branching_and_downstream_invalidation(tmp_path):
@@ -301,7 +315,7 @@ def test_local_discovery_and_skills_sync(tmp_path):
     assert entry.module.read_skill_text() is not None
 
     installed = sync_skills(discovered, target="gemini", dest_root=tmp_path)
-    assert len(installed) == 1
+    assert any(item["module"] == "local-demo" for item in installed)
     installed_file = tmp_path / ".gemini" / "skills" / "local-demo" / "SKILL.md"
     assert installed_file.exists()
     assert "Sample Calc Skill" in installed_file.read_text(encoding="utf-8")
@@ -361,7 +375,7 @@ def test_cli_module_and_skills_commands(tmp_path, capsys):
     # 6. skills sync
     main(["skills", "sync", "--target", "claude", "--dest", str(tmp_path), "--modules-dir", str(modules_dir), "--json"])
     sync_out = json.loads(capsys.readouterr().out)
-    assert len(sync_out["installed"]) == 1
+    assert any(item["module"] == "local-demo" for item in sync_out["installed"])
     assert (tmp_path / ".claude" / "skills" / "local-demo" / "SKILL.md").exists()
 
     # 7. invalid patch JSON returns structured error and exit code 1

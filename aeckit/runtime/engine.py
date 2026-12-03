@@ -37,7 +37,7 @@ class ModuleEngine:
         }
 
     def _load_or_init_state(self) -> Dict[str, Any]:
-        state = self.store.load_module_state(self.module.name)
+        state = self.store.load_module_state(self.module.name, ssot_key=self.module.get_ssot_key())
         if not state:
             return self._empty_state()
         state.setdefault("version", self.module.version)
@@ -138,16 +138,18 @@ class ModuleEngine:
     def trace(self) -> Dict[str, Any]:
         """Return full provenance fields, equation/code trace, and current outputs."""
         state = self._load_or_init_state()
+        ssot_key = self.module.get_ssot_key()
         return {
             "module": self.module.name,
             "version": self.module.version,
             "standard": self.module.standard,
             "status": state.get("status", "NEEDS_INPUT"),
-            "ssot_key": self.module.get_ssot_key(),
+            "ssot_key": ssot_key,
             "fields": state.get("fields", {}),
             "trace": state.get("trace", []),
             "outputs": state.get("outputs"),
-            "state_path": str(self.store.target_path),
+            "state_path": str(self.store.report_path(self.module.name, ssot_key=ssot_key)),
+            "ssot_path": str(self.store.target_path),
         }
 
     def _persist(self, state: Dict[str, Any]) -> None:
@@ -263,7 +265,9 @@ class ModuleEngine:
             return payload
 
         state["status"] = "COMPLETE"
-        ssot_target = f"{self.store.target_path}#{self.module.get_ssot_key()}"
+        ssot_key = self.module.get_ssot_key()
+        ssot_target = f"{self.store.target_path}#{ssot_key}"
+        report_target = str(self.store.report_path(self.module.name, ssot_key=ssot_key))
         payload = {
             "module": self.module.name,
             "version": self.module.version,
@@ -273,6 +277,7 @@ class ModuleEngine:
             "skipped_steps": sorted(skipped_steps),
             "outputs": state.get("outputs") or {},
             "ssot_updated": ssot_target,
+            "report_saved": report_target,
         }
         if newly_resolved:
             payload["resolved"] = newly_resolved
