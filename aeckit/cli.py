@@ -218,7 +218,10 @@ def main(argv: Optional[List[str]] = None):
     module_parser.add_argument("--project", help="Project ID (overrides config)")
     module_parser.add_argument("--base-path", default="companies", help="Base path for data")
     module_parser.add_argument("--modules-dir", default="modules", help="Path to local skill modules directory")
-    module_parser.add_argument("--state", help="Optional standalone state JSON file path")
+    module_parser.add_argument(
+        "--state",
+        help="Path to a standalone project JSON file or project directory (bypasses company/project config)",
+    )
     module_parser.add_argument("--patch", help="JSON patch string for 'set' action")
     module_parser.add_argument(
         "--source",

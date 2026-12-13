@@ -261,6 +261,7 @@ def test_engine_branching_and_downstream_invalidation(tmp_path):
     assert [q["field"] for q in res3["blocking_questions"]] == ["base_rate"]
     disk = json.loads(state_file.read_text(encoding="utf-8"))
     assert "sample_calc" not in disk
+    assert "_modules" not in disk
 
     # Unlock bonus branch too
     res4 = engine.set({"base_rate": 15.0, "apply_bonus": True})
@@ -270,6 +271,10 @@ def test_engine_branching_and_downstream_invalidation(tmp_path):
     res5 = engine.set({"bonus_factor": 1.5})
     assert res5["status"] == "COMPLETE"
     assert res5["outputs"]["total"] == 22.5
+    final_disk = json.loads(state_file.read_text(encoding="utf-8"))
+    assert final_disk["sample_calc"]["total"] == 22.5
+    assert "_modules" not in final_disk
+    assert (tmp_path / "reports" / "standalone" / "sample_calc.json").exists()
 
 
 def test_engine_atomic_validation_error(tmp_path):
@@ -397,3 +402,41 @@ def test_cli_module_and_skills_commands(tmp_path, capsys):
     assert exc_info.value.code == 1
     err_out = json.loads(capsys.readouterr().out)
     assert "Invalid JSON" in err_out["error"]
+
+    # Standalone JSON must remain human-readable with no _modules key
+    saved_cli = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved_cli == {"local_demo": {"label": "Beam-1", "scaled": 30.0}}
+    assert (tmp_path / "reports" / "cli_state" / "local_demo.json").exists()
+
+
+def test_cli_state_directory_mode_keeps_project_json_clean(tmp_path, capsys):
+    modules_dir = tmp_path / "modules"
+    _write_local_module(modules_dir)
+    proj_dir = tmp_path / "my-house"
+    proj_dir.mkdir()
+    proj_file = proj_dir / "project.json"
+    proj_file.write_text(json.dumps({"address": "123 Main St"}), encoding="utf-8")
+
+    # Passing --state <dir> resolves to <dir>/project.json + <dir>/reports/<ssot_key>.json
+    main(
+        [
+            "module",
+            "local-demo",
+            "set",
+            "--modules-dir",
+            str(modules_dir),
+            "--state",
+            str(proj_dir),
+            "--patch",
+            '{"label": "Header-1", "factor": 2.5}',
+            "--json",
+        ]
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "COMPLETE"
+    assert out["outputs"] == {"label": "Header-1", "scaled": 25.0}
+
+    saved = json.loads(proj_file.read_text(encoding="utf-8"))
+    assert saved == {"address": "123 Main St", "local_demo": {"label": "Header-1", "scaled": 25.0}}
+    assert "_modules" not in saved
+    assert (proj_dir / "reports" / "local_demo.json").exists()

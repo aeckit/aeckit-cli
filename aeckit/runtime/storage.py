@@ -10,14 +10,20 @@ from ..core.io import JSONHandler
 
 class StateStore:
     """
-    Manages reading and writing skill module state.
+    Manages reading and writing skill module state while keeping the SSoT JSON human-readable.
 
-    Supports two backends transparently:
-    1. Active project SSoT mode (`companies/<company>/<project>/`):
-       - Writes concise, unwrapped outputs to `project.json` under `<ssot_key>`.
-       - Stores full provenance, trace, and resumable state in `reports/<ssot_key>.json`.
-    2. Standalone state file mode (`--state <file.json>`):
-       - Stores both module state (`_modules`) and outputs (`<ssot_key>`) in the single file.
+    In all modes, the target SSoT JSON file stores ONLY clean, unwrapped module outputs under
+    `<ssot_key>` (never internal `_modules` state), while full provenance, trace, and resumable
+    module state are persisted in a sibling `reports/` directory:
+
+    1. Active company/project mode (`companies/<company>/<project>/project.json`):
+       - SSoT: `companies/<company>/<project>/project.json`
+       - Report: `companies/<company>/<project>/reports/<ssot_key>.json`
+    2. Direct path mode (`--state <file.json or dir>`):
+       - Passing a directory resolves to `<dir>/project.json` with report `<dir>/reports/<ssot_key>.json`.
+       - Passing `.../project.json` uses sibling `.../reports/<ssot_key>.json`.
+       - Passing a custom filename `.../<name>.json` uses `.../reports/<name>/<ssot_key>.json`
+         to prevent collisions when multiple standalone SSoT files share a folder.
     """
 
     def __init__(
@@ -30,7 +36,13 @@ class StateStore:
         self.company_id = company_id
         self.project_id = project_id
         self.base_path = Path(base_path)
-        self.state_file = Path(state_file) if state_file is not None else None
+        if state_file is not None:
+            resolved = Path(state_file)
+            if resolved.is_dir() or (not resolved.exists() and resolved.suffix == ""):
+                resolved = resolved / "project.json"
+            self.state_file: Optional[Path] = resolved
+        else:
+            self.state_file = None
         self._handler = JSONHandler(base_path=self.base_path)
 
     @property
@@ -44,15 +56,16 @@ class StateStore:
         if not self.company_id or not self.project_id:
             raise ValueError(
                 "Missing project context. Set company/project via 'aeckit config set', "
-                "pass --company/--project, or specify --state <file.json>."
+                "pass --company/--project, or specify --state <path>."
             )
         return self._handler.get_project_path(self.company_id, self.project_id)
 
     def report_path(self, module_name: str, ssot_key: Optional[str] = None) -> Path:
-        if self.state_file is not None:
-            return self.state_file
         key = ssot_key or module_name.replace("-", "_")
-        return self.target_path.parent / "reports" / f"{key}.json"
+        target = self.target_path
+        if self.is_standalone and target.name != "project.json":
+            return target.parent / "reports" / target.stem / f"{key}.json"
+        return target.parent / "reports" / f"{key}.json"
 
     def _read_json(self, path: Path) -> Dict[str, Any]:
         if not path.exists():
@@ -76,12 +89,6 @@ class StateStore:
         return self._write_json(self.target_path, data)
 
     def load_module_state(self, module_name: str, ssot_key: Optional[str] = None) -> Dict[str, Any]:
-        if self.is_standalone:
-            root = self.load_root()
-            modules_bucket = root.get("_modules", {})
-            state = modules_bucket.get(module_name)
-            return state if isinstance(state, dict) else {}
-
         path = self.report_path(module_name, ssot_key=ssot_key)
         return self._read_json(path)
 
@@ -92,30 +99,16 @@ class StateStore:
         ssot_key: Optional[str] = None,
         outputs: Optional[Dict[str, Any]] = None,
     ) -> Path:
-        if self.is_standalone:
-            root = self.load_root()
-            modules_bucket = root.setdefault("_modules", {})
-            modules_bucket[module_name] = module_state
-
-            if ssot_key:
-                if outputs is not None:
-                    root[ssot_key] = outputs
-                elif ssot_key in root and module_state.get("status") != "COMPLETE":
-                    del root[ssot_key]
-
-            return self.save_root(root)
-
-        # Project SSoT mode: write full provenance/trace report under reports/<ssot_key>.json
         report_file = self.report_path(module_name, ssot_key=ssot_key)
         report_payload: Dict[str, Any] = {
             "timestamp": datetime.now().isoformat(),
-            "project_id": self.project_id,
+            "project_id": self.project_id or self.target_path.parent.name,
             "module": module_name,
             **module_state,
         }
         self._write_json(report_file, report_payload)
 
-        # Keep project.json concise: write ONLY unwrapped outputs under <ssot_key>
+        # Keep SSoT JSON clean & human-readable: write ONLY unwrapped outputs under <ssot_key>
         if ssot_key:
             root = self.load_root()
             changed = False
