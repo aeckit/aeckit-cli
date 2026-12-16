@@ -70,6 +70,8 @@ class FieldSpec:
     validator: Optional[Callable[[Any], Any]] = None
     ref: str = ""
     unit: str = ""
+    ssot_paths: Sequence[str] = ()
+    help_text: str = ""
 
     @property
     def has_default(self) -> bool:
@@ -171,6 +173,8 @@ class FieldSpec:
             payload["unit"] = self.unit
         if self.ref:
             payload["ref"] = self.ref
+        if self.help_text:
+            payload["help"] = self.help_text
         return payload
 
 
@@ -231,6 +235,16 @@ class ComputeResult:
 
 
 @dataclass
+class SectionSpec:
+    """Declarative TurboTax section grouping related workflow steps and outputs."""
+
+    id: str
+    title: str
+    summary: str = ""
+    defines: Sequence[str] = ()
+
+
+@dataclass
 class StepSpec:
     """Declarative node in a skill module's ordered workflow graph."""
 
@@ -241,6 +255,7 @@ class StepSpec:
     skip_if: Optional[Callable[[Dict[str, Any]], bool]] = None
     resolver: Optional[Callable[[Dict[str, Any]], ResolverResult]] = None
     compute: Optional[Callable[[Dict[str, Any]], ComputeResult]] = None
+    section: str = ""
 
 
 class SkillModule:
@@ -258,6 +273,10 @@ class SkillModule:
 
     def steps(self) -> List[StepSpec]:
         raise NotImplementedError("SkillModule subclasses must implement steps().")
+
+    def sections(self) -> List[SectionSpec]:
+        """Optional ordered list of TurboTax sections & deliverables defined by this module."""
+        return []
 
     def field_map(self) -> Dict[str, FieldSpec]:
         return {spec.name: spec for spec in self.fields()}

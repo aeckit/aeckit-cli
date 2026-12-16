@@ -294,8 +294,8 @@ def test_wizard_interactive_loop_and_formatters(tmp_path):
     store = StateStore(state_file=tmp_path / "wizard_state.json")
     engine = ModuleEngine(SampleCalcModule(), store)
 
-    # Invalid mode first to test retry loop, then valid mode, then accept defaults
-    answers = iter(["alpha", "invalid_mode", "low", "Y"])
+    # Invalid mode first to test retry loop, then valid mode, then accept defaults, then Final Review Y
+    answers = iter(["alpha", "invalid_mode", "low", "Y", "Y"])
     transcript: List[str] = []
 
     final = run_wizard(engine, input_fn=lambda _: next(answers), output_fn=transcript.append)
@@ -440,3 +440,147 @@ def test_cli_state_directory_mode_keeps_project_json_clean(tmp_path, capsys):
     assert saved == {"address": "123 Main St", "local_demo": {"label": "Header-1", "scaled": 25.0}}
     assert "_modules" not in saved
     assert (proj_dir / "reports" / "local_demo.json").exists()
+
+
+def test_ssot_prefill_sectioned_wizard_back_step_and_review_edit(tmp_path):
+    from aeckit.runtime import SectionSpec
+
+    class SectionedDemoModule(SkillModule):
+        name = "sectioned-demo"
+        version = "1.0.0"
+        standard = "DEMO-2026"
+        description = "Sectioned TurboTax test module."
+        ssot_key = "sectioned_demo"
+
+        def sections(self) -> List[SectionSpec]:
+            return [
+                SectionSpec("site", "Site Info", "Confirm site address.", defines=("location",)),
+                SectionSpec("params", "Design Params", "Confirm factors.", defines=("factor", "total")),
+            ]
+
+        def fields(self) -> List[FieldSpec]:
+            return [
+                FieldSpec("location", "string", "Site address", ssot_paths=("address", "location")),
+                FieldSpec("factor", "float", "Design factor", default=2.0, min_value=1.0),
+            ]
+
+        def steps(self) -> List[StepSpec]:
+            return [
+                StepSpec("site_step", "Site", inputs=["location"], section="site"),
+                StepSpec("param_step", "Params", inputs=["factor"], depends_on=["site_step"], section="params"),
+                StepSpec("calc", "Calc", compute=self._compute),
+            ]
+
+        def _compute(self, state: Dict[str, Any]) -> ComputeResult:
+            total = round(float(state["factor"]) * 10.0, 2)
+            return ComputeResult(
+                outputs={"location": state["location"], "factor": float(state["factor"]), "total": total},
+                fields={"total": ProvenanceField(total, "derived", ref="DEMO Eq. 1")},
+                trace=[TraceEntry("calc", "total", total, code_ref="DEMO Eq. 1")],
+            )
+
+    state_file = tmp_path / "project.json"
+    state_file.write_text(json.dumps({"address": "5066 Kilauea Ave"}), encoding="utf-8")
+
+    store = StateStore(state_file=state_file)
+    engine = ModuleEngine(SectionedDemoModule(), store)
+
+    # 1. init() detects address from project.json and promotes location to confirmable_defaults
+    init_out = engine.init(commit_ssot=False)
+    assert init_out["blocking_questions"] == []
+    assert init_out["active_section"]["id"] == "site"
+    assert init_out["confirmable_defaults"][0]["field"] == "location"
+    assert init_out["confirmable_defaults"][0]["default"] == "5066 Kilauea Ave"
+    assert init_out["confirmable_defaults"][0]["suggested_from"] == "project.json#address"
+
+    # 2. Wizard flow:
+    #    - Sec 1: accept suggested address (Y)
+    #    - Sec 2: type 'back' -> returns to Sec 1 (accepts previous_input Y)
+    #    - Sec 2: type 'step' -> enter 3.0
+    #    - Final Review: edit section '2' -> accept step-by-step default (3.0 -> override to 4.0)
+    #    - Final Review: 'Y' to commit to project.json
+    answers = iter(["Y", "back", "Y", "step", "3.0", "2", "4.0", "Y"])
+    transcript: List[str] = []
+    final = run_wizard(engine, input_fn=lambda _: next(answers), output_fn=transcript.append)
+
+    assert final["status"] == "COMPLETE"
+    assert final["outputs"] == {"location": "5066 Kilauea Ave", "factor": 4.0, "total": 40.0}
+    full_text = "\n".join(transcript)
+    assert "This module will help you define `sectioned_demo`" in full_text
+    assert "project.json#address" in full_text
+    assert "FINAL REVIEW" in full_text
+
+    # Verify clean project.json updated only after Final Review Y
+    disk = json.loads(state_file.read_text(encoding="utf-8"))
+    assert disk["address"] == "5066 Kilauea Ave"
+    assert disk["sectioned_demo"]["total"] == 40.0
+    assert "_modules" not in disk
+
+    # 3. Re-running wizard on COMPLETE opens Review & Edit menu (Enter exits cleanly)
+    re_transcript: List[str] = []
+    re_answers = iter([""])
+    re_out = run_wizard(engine, input_fn=lambda _: next(re_answers), output_fn=re_transcript.append)
+    assert re_out["status"] == "COMPLETE"
+    assert any("already COMPLETE" in line for line in re_transcript)
+
+
+def test_prompt_select_arrow_navigation_and_actions():
+    from aeckit.runtime import format_progress_bar, prompt_select
+
+    options = [
+        ("standing_seam_metal", "standing_seam_metal"),
+        ("asphalt_shingle", "asphalt_shingle"),
+        ("membrane_flat", "membrane_flat"),
+        ("clay_or_concrete_tile", "clay_or_concrete_tile"),
+    ]
+
+    # Start at default (asphalt_shingle, idx 1), press DOWN -> membrane_flat, ENTER -> select
+    keys = iter(["DOWN", "ENTER"])
+    buf: List[str] = []
+    act, val = prompt_select(
+        "Roof covering",
+        options,
+        default_value="asphalt_shingle",
+        has_default=True,
+        key_reader=lambda: next(keys),
+        write_fn=buf.append,
+    )
+    assert (act, val) == ("select", "membrane_flat")
+    assert any("membrane_flat" in chunk for chunk in buf)
+
+    # Wrap around UP from idx 0 -> last option (clay_or_concrete_tile)
+    keys2 = iter(["UP", "ENTER"])
+    assert prompt_select("Roof covering", options, key_reader=lambda: next(keys2), write_fn=lambda _: None) == (
+        "select",
+        "clay_or_concrete_tile",
+    )
+
+    # Numeric shortcut '2' -> asphalt_shingle
+    keys3 = iter(["2"])
+    assert prompt_select("Roof covering", options, key_reader=lambda: next(keys3), write_fn=lambda _: None) == (
+        "select",
+        "asphalt_shingle",
+    )
+
+    # Back, Tab (batch), and Quit actions
+    assert prompt_select("Roof", options, allow_back=True, key_reader=lambda: "LEFT", write_fn=lambda _: None) == (
+        "back",
+        None,
+    )
+    assert prompt_select("Roof", options, allow_batch=True, key_reader=lambda: "TAB", write_fn=lambda _: None) == (
+        "batch",
+        None,
+    )
+    assert prompt_select("Roof", options, key_reader=lambda: "q", write_fn=lambda _: None) == ("quit", None)
+
+    # Progress bar renders percentage and status glyphs
+    bar = format_progress_bar(
+        [
+            {"id": "a", "title": "Site", "status": "done"},
+            {"id": "b", "title": "Wind", "status": "active"},
+            {"id": "c", "title": "Gravity", "status": "pending"},
+            {"id": "d", "title": "Seismic", "status": "pending"},
+        ]
+    )
+    assert "25% (1/4)" in bar
+    assert "✓ Site" in bar and "● Wind" in bar and "○ Gravity" in bar

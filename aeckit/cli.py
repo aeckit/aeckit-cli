@@ -127,7 +127,7 @@ def _handle_module_command(args: argparse.Namespace, config: dict) -> None:
             payload = engine.trace()
             print(json.dumps(payload, indent=2) if as_json else format_trace_payload(payload))
         elif args.action == "wizard":
-            run_wizard(engine)
+            run_wizard(engine, step_by_step=bool(args.step_by_step))
     except ValueError as exc:
         _emit_error(str(exc), as_json=as_json)
 
@@ -232,6 +232,11 @@ def main(argv: Optional[List[str]] = None):
     module_parser.add_argument("--ref", default="", help="Optional reference note for 'set' action")
     module_parser.add_argument("--notes", default="", help="Optional notes for 'set' action")
     module_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+    module_parser.add_argument(
+        "--step-by-step",
+        action="store_true",
+        help="Prompt one question at a time during 'wizard' instead of section-batch confirmation",
+    )
 
     # "skills" subcommand
     skills_parser = subparsers.add_parser("skills", help="Manage agent SKILL.md files from skill modules")

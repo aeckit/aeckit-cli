@@ -98,6 +98,7 @@ class StateStore:
         module_state: Dict[str, Any],
         ssot_key: Optional[str] = None,
         outputs: Optional[Dict[str, Any]] = None,
+        write_ssot: bool = True,
     ) -> Path:
         report_file = self.report_path(module_name, ssot_key=ssot_key)
         report_payload: Dict[str, Any] = {
@@ -109,7 +110,7 @@ class StateStore:
         self._write_json(report_file, report_payload)
 
         # Keep SSoT JSON clean & human-readable: write ONLY unwrapped outputs under <ssot_key>
-        if ssot_key:
+        if write_ssot and ssot_key:
             root = self.load_root()
             changed = False
             if outputs is not None:
